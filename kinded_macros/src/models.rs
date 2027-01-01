@@ -1,7 +1,7 @@
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::HashSet;
-use syn::{Generics, Meta as SynMeta, Path, Visibility};
+use syn::{Expr, Generics, Member, Meta as SynMeta, Path, Type, Visibility};
 
 /// Traits that are automatically implemented for the generated kind enum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +139,19 @@ pub struct Variant {
     pub rename: Option<String>,
     /// Extra attributes to apply to the generated kind variant (e.g., `#[default]`, `#[serde(rename = "...")]`).
     pub attrs: Vec<SynMeta>,
+    /// Fields that the kind variant keeps, marked with `#[kinded(keep)]`.
+    pub kept_fields: Vec<KeptField>,
+}
+
+/// A field marked with `#[kinded(keep)]`.
+#[derive(Debug)]
+pub struct KeptField {
+    /// Name or index of the field in the main enum.
+    pub member: Member,
+    pub ty: Type,
+    /// Value to use when the kind is made from nothing but the variant, specified with `default = ...`.
+    /// Either all kept fields of a variant have it or none.
+    pub default: Option<Expr>,
 }
 
 /// This mimics syn::Fields, but without payload.

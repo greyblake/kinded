@@ -1,6 +1,6 @@
-use crate::models::{DisplayCase, Meta, Trait, Variant};
+use crate::models::{DisplayCase, FieldsType, Meta, Trait, Variant};
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{ToTokens, quote};
 
 pub fn gen_kind_enum(meta: &Meta) -> TokenStream {
     let kind_enum_definition = gen_definition(meta);
@@ -39,7 +39,10 @@ fn gen_definition(meta: &Meta) -> TokenStream {
     let kind_name = meta.kind_name();
     let traits = meta.derive_traits();
     let enum_attrs = meta.meta_attrs();
-    let variant_names: Vec<&Ident> = meta.variants.iter().map(|v| &v.ident).collect();
+    let listed_kinds = meta
+        .variants
+        .iter()
+        .filter_map(|variant| default_kind_value(&kind_name, variant));
 
     let variants_with_attrs: Vec<TokenStream> =
         meta.variants.iter().map(gen_variant_definition).collect();
@@ -48,7 +51,7 @@ fn gen_definition(meta: &Meta) -> TokenStream {
     let as_str_match_branches = meta.variants.iter().map(|variant| {
         let variant_name = &variant.ident;
         let display_name = variant_display_name(variant, maybe_case);
-        quote!(#kind_name::#variant_name => #display_name)
+        quote!(#kind_name::#variant_name { .. } => #display_name)
     });
 
     quote!(
@@ -60,9 +63,9 @@ fn gen_definition(meta: &Meta) -> TokenStream {
 
         impl #kind_name {                                                      // impl DrinkKind {
             pub fn all() -> &'static [#kind_name] {                            //     pub fn all() -> &'static [DrinkKind] {
-                &[                                                             //         &[
-                    #(#kind_name::#variant_names),*                            //             DrinkKind::Mate, DrinkKind::Coffee, DrinkKind::Tea
-                ]                                                              //         ]
+                const { &[                                                     //         const { &[
+                    #(#listed_kinds),*                                         //             DrinkKind::Mate, DrinkKind::Coffee, DrinkKind::Tea
+                ] }                                                            //         ] }
             }                                                                  //     }
 
             /// Return the variant name as a static string.
@@ -70,7 +73,7 @@ fn gen_definition(meta: &Meta) -> TokenStream {
             /// so the value always matches the `Display` output.
             pub const fn as_str(&self) -> &'static str {                       //     pub const fn as_str(&self) -> &'static str {
                 match self {                                                   //         match self {
-                    #(#as_str_match_branches),*                                //             DrinkKind::Mate => "Mate",
+                    #(#as_str_match_branches),*                                //             DrinkKind::Mate { .. } => "Mate",
                 }                                                              //         }
             }                                                                  //     }
         }                                                                      // }
@@ -91,11 +94,44 @@ fn variant_display_name(variant: &Variant, maybe_case: Option<DisplayCase>) -> S
 fn gen_variant_definition(variant: &Variant) -> TokenStream {
     let variant_name = &variant.ident;
     let variant_attrs = &variant.attrs;
+    let types = variant.kept_fields.iter().map(|field| &field.ty);
+    let fields = gen_kept_fields(variant, types);
 
     quote!(
         #(#[#variant_attrs])*
-        #variant_name
+        #variant_name #fields
     )
+}
+
+/// Generate the kept fields of a variant with the given types or values: `{ caffeine: bool }`, `(true)`.
+pub fn gen_kept_fields(
+    variant: &Variant,
+    contents: impl Iterator<Item = impl ToTokens>,
+) -> TokenStream {
+    if variant.kept_fields.is_empty() {
+        return quote!();
+    }
+
+    match variant.fields_type {
+        FieldsType::Named => {
+            let names = variant.kept_fields.iter().map(|field| &field.member);
+            quote!({ #(#names: #contents),* })
+        }
+        FieldsType::Unnamed | FieldsType::Unit => quote!((#(#contents),*)),
+    }
+}
+
+/// Generate a kind with the default values of its kept fields, or `None` if they have no defaults.
+fn default_kind_value(kind_name: &Ident, variant: &Variant) -> Option<TokenStream> {
+    let variant_name = &variant.ident;
+    let defaults: Option<Vec<_>> = variant
+        .kept_fields
+        .iter()
+        .map(|field| field.default.as_ref())
+        .collect();
+    let fields = gen_kept_fields(variant, defaults?.into_iter());
+
+    Some(quote!(#kind_name::#variant_name #fields))
 }
 
 fn gen_impl_from_traits(meta: &Meta) -> TokenStream {
@@ -141,29 +177,37 @@ fn apply_maybe_case(original: String, maybe_display_case: Option<DisplayCase>) -
 fn gen_impl_from_str_trait(meta: &Meta) -> TokenStream {
     let kind_name = meta.kind_name();
 
+    // A variant that cannot be made from its name still takes its names, so that they don't go to a similar one.
+    let parsed = |variant: &Variant| match default_kind_value(&kind_name, variant) {
+        Some(kind) => quote!(Ok(#kind)),
+        None => {
+            quote!(Err(::kinded::ParseKindError::from_type_and_string::<#kind_name>(s.to_owned())))
+        }
+    };
+
     // First priority: match custom renames (if any variant has a rename)
     let rename_match_branches: Vec<_> = meta
         .variants
         .iter()
         .filter_map(|variant| {
             variant.rename.as_ref().map(|rename| {
-                let ident = &variant.ident;
-                quote!(#rename => return Ok(#kind_name::#ident),)
+                let parsed = parsed(variant);
+                quote!(#rename => return #parsed,)
             })
         })
         .collect();
 
     let original_match_branches = meta.variants.iter().map(|variant| {
-        let ident = &variant.ident;
-        let name_str = ident.to_string();
-        quote!(#name_str => return Ok(#kind_name::#ident),)
+        let parsed = parsed(variant);
+        let name_str = variant.ident.to_string();
+        quote!(#name_str => return #parsed,)
     });
 
     let alt_match_branches = meta.variants.iter().map(|variant| {
-        let ident = &variant.ident;
-        let name_str = ident.to_string();
+        let parsed = parsed(variant);
+        let name_str = variant.ident.to_string();
         let alternatives = DisplayCase::all().map(|case| case.apply(&name_str));
-        quote!(#(#alternatives)|* => return Ok(#kind_name::#ident),)
+        quote!(#(#alternatives)|* => return #parsed,)
     });
 
     // Only generate the rename match block if there are any renames

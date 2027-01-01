@@ -1,6 +1,7 @@
+use super::kind_enum::gen_kept_fields;
 use crate::models::{FieldsType, Meta, Variant};
 use proc_macro2::{Ident, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 
 pub fn gen_main_enum_extra(meta: &Meta) -> TokenStream {
     let fn_kind = gen_fn_kind(meta);
@@ -37,6 +38,20 @@ fn gen_fn_kind(meta: &Meta) -> TokenStream {
 
 fn gen_match_branch(name: &Ident, kind_name: &Ident, variant: &Variant) -> TokenStream {
     let variant_name = &variant.ident;
+
+    if !variant.kept_fields.is_empty() {
+        let members = variant.kept_fields.iter().map(|field| &field.member);
+        let bindings: Vec<Ident> = (0..variant.kept_fields.len())
+            .map(|i| format_ident!("kept_{i}"))
+            .collect();
+        let fields = gen_kept_fields(variant, bindings.iter().map(|b| quote!(*#b)));
+
+        // Drink::Tea { caffeine: kept_0, .. } => DrinkKind::Tea { caffeine: *kept_0 }
+        return quote!(
+            #name::#variant_name { #(#members: #bindings,)* .. } => #kind_name::#variant_name #fields
+        );
+    }
+
     let variant_destruct = match variant.fields_type {
         FieldsType::Named => quote!({ .. }),
         FieldsType::Unnamed => quote!((..)),

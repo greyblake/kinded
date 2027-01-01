@@ -1118,3 +1118,147 @@ mod skip_derive {
         }
     }
 }
+
+mod keep {
+    extern crate alloc;
+    use alloc::{string::ToString, vec, vec::Vec};
+    use kinded::{Kind, Kinded};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Id(u32);
+
+    impl Id {
+        const fn new(id: u32) -> Self {
+            Self(id)
+        }
+    }
+
+    #[derive(Kinded)]
+    enum Shape {
+        Circle,
+        Polygon {
+            #[kinded(keep, default = 3)]
+            sides: u32,
+            points: Vec<u8>,
+        },
+        Star {
+            #[kinded(keep)]
+            tips: u32,
+        },
+        Custom(
+            Vec<u8>,
+            #[kinded(keep, default = Id::new(0))] Id,
+            #[kinded(keep, default = true)] bool,
+        ),
+    }
+
+    #[test]
+    fn should_keep_named_field() {
+        let polygon = Shape::Polygon {
+            sides: 5,
+            points: vec![],
+        };
+        assert_eq!(polygon.kind(), ShapeKind::Polygon { sides: 5 });
+    }
+
+    #[test]
+    fn should_keep_unnamed_fields() {
+        let custom = Shape::Custom(vec![], Id(7), false);
+        assert_eq!(custom.kind(), ShapeKind::Custom(Id(7), false));
+    }
+
+    #[test]
+    fn should_list_only_variants_with_defaults() {
+        assert_eq!(
+            ShapeKind::all(),
+            [
+                ShapeKind::Circle,
+                ShapeKind::Polygon { sides: 3 },
+                ShapeKind::Custom(Id(0), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn should_parse_listed_kinds_back() {
+        for kind in ShapeKind::all() {
+            assert_eq!(kind.to_string().parse::<ShapeKind>().unwrap(), *kind);
+        }
+    }
+
+    #[test]
+    fn should_display_variant_name_only() {
+        assert_eq!(ShapeKind::Star { tips: 5 }.as_str(), "Star");
+        assert_eq!(ShapeKind::Star { tips: 5 }.to_string(), "Star");
+    }
+
+    #[test]
+    fn should_not_parse_variant_without_default() {
+        assert!("Star".parse::<ShapeKind>().is_err());
+        assert!("star".parse::<ShapeKind>().is_err());
+    }
+
+    #[test]
+    fn should_not_parse_variant_without_default_as_similar_one() {
+        #[derive(Kinded)]
+        enum Similar {
+            HTTPCode(#[kinded(keep)] u16),
+            HttpCode,
+        }
+
+        assert!("HTTPCode".parse::<SimilarKind>().is_err());
+        assert_eq!(
+            "HttpCode".parse::<SimilarKind>().unwrap(),
+            SimilarKind::HttpCode
+        );
+    }
+
+    #[test]
+    fn should_implement_kinded() {
+        fn kind_and_count<T: Kinded>(value: &T) -> (T::Kind, usize)
+        where
+            T::Kind: 'static,
+        {
+            (value.kind(), <T::Kind as Kind>::all().len())
+        }
+
+        assert_eq!(
+            kind_and_count(&Shape::Star { tips: 5 }),
+            (ShapeKind::Star { tips: 5 }, 3)
+        );
+    }
+
+    #[test]
+    fn should_work_in_const_context() {
+        const STAR: ShapeKind = {
+            const SHAPE: &Shape = &Shape::Star { tips: 5 };
+            SHAPE.kind()
+        };
+        assert_eq!(STAR, ShapeKind::Star { tips: 5 });
+    }
+
+    #[test]
+    fn should_work_with_other_attributes_and_generics() {
+        #[derive(Kinded)]
+        #[kinded(kind = EventName, display = "snake_case", derive(Hash))]
+        enum Event<'a, T> {
+            #[kinded(rename = "pressed")]
+            KeyDown {
+                #[kinded(keep, default = 'a')]
+                key: char,
+                payload: &'a T,
+            },
+        }
+
+        let event = Event::KeyDown {
+            key: 'z',
+            payload: &1,
+        };
+        assert_eq!(event.kind(), EventName::KeyDown { key: 'z' });
+        assert_eq!(EventName::from(&event).to_string(), "pressed");
+        assert_eq!(
+            "pressed".parse::<EventName>().unwrap(),
+            EventName::KeyDown { key: 'a' }
+        );
+    }
+}

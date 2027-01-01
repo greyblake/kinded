@@ -307,6 +307,40 @@ assert_eq!("len_utf16_min".parse::<ValidatorKind>().unwrap(), ValidatorKind::Len
 
 Note: The original variant name and its case alternatives can still be parsed (e.g., `"LenUtf16Min"`, `"len_utf_16_min"`).
 
+### Keep fields
+
+By default the kind type has no data at all. Mark a field with `#[kinded(keep)]` to keep it in the kind:
+
+```rs
+use kinded::Kinded;
+
+#[derive(Kinded)]
+enum Shape {
+    Circle,
+    Polygon {
+        #[kinded(keep, default = 3)]
+        sides: u32,
+        points: Vec<(f64, f64)>,
+    },
+    Star(#[kinded(keep)] u32),
+}
+
+let pentagon = Shape::Polygon { sides: 5, points: vec![] };
+assert_eq!(pentagon.kind(), ShapeKind::Polygon { sides: 5 });
+assert_eq!(Shape::Star(6).kind(), ShapeKind::Star(6));
+
+// `default` is the value to use when there is nothing but the variant to make the kind from.
+// Variants that keep a field without it are not in `all()` and cannot be parsed.
+assert_eq!(ShapeKind::all(), [ShapeKind::Circle, ShapeKind::Polygon { sides: 3 }]);
+assert_eq!("polygon".parse::<ShapeKind>().unwrap(), ShapeKind::Polygon { sides: 3 });
+assert!("star".parse::<ShapeKind>().is_err());
+```
+
+* The type of the field must implement the traits the kind type derives, which are `Debug`, `Clone`, `Copy`, `PartialEq` and `Eq` by default.
+  It cannot use generic parameters of the enum.
+* `default` must be a constant expression. Either all kept fields of a variant have it or none.
+* `as_str()` and `Display` return only the name of the variant.
+
 ### FromStr trait
 
 The kind type implements `FromStr` trait. The implementation tries it's best to parse, checking all the possible cases mentioned above.
