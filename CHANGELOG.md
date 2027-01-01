@@ -1,3 +1,7 @@
+## Unreleased
+- Add `#[kinded(keep)]` attribute for fields to keep them in the kind type, and `#[kinded(keep, default = ...)]`
+  to give the value that `::all()` and `FromStr` use.
+
 ## v0.5.1 - 2026-08-31
 - Add `const fn as_str()` method to the kind type, returning the variant name as `&'static str`.
   The value respects the `display` and `rename` attributes, so it always matches the `Display` output.

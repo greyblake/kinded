@@ -1,9 +1,10 @@
-use crate::models::{DisplayCase, FieldsType, KindedAttributes, Meta, Trait, Variant};
+use crate::models::{DisplayCase, FieldsType, KeptField, KindedAttributes, Meta, Trait, Variant};
 use proc_macro2::Ident;
 use quote::ToTokens;
 use std::collections::HashSet;
 use syn::{
-    Attribute, Data, DeriveInput, LitStr, Meta as SynMeta, Path, Token, bracketed, parenthesized,
+    Attribute, Data, DeriveInput, Expr, LitStr, Meta as SynMeta, Path, Token, bracketed,
+    parenthesized,
     parse::{Parse, ParseStream},
     spanned::Spanned,
 };
@@ -30,20 +31,72 @@ pub fn parse_derive_input(input: DeriveInput) -> Result<Meta, syn::Error> {
         vis: input.vis,
         ident: input.ident,
         generics: input.generics,
-        variants: data.variants.iter().map(parse_variant).collect(),
+        variants: data
+            .variants
+            .iter()
+            .map(parse_variant)
+            .collect::<Result<_, _>>()?,
         kinded_attrs,
     })
 }
 
-fn parse_variant(variant: &syn::Variant) -> Variant {
+fn parse_variant(variant: &syn::Variant) -> Result<Variant, syn::Error> {
     let rename = find_variant_kinded_rename(&variant.attrs);
     let attrs = find_variant_kinded_attrs(&variant.attrs);
-    Variant {
+    Ok(Variant {
         ident: variant.ident.clone(),
         fields_type: parse_fields_type(&variant.fields),
         rename,
         attrs,
+        kept_fields: parse_kept_fields(&variant.fields)?,
+    })
+}
+
+/// Find the fields marked with `#[kinded(keep)]` or `#[kinded(keep, default = ...)]`.
+fn parse_kept_fields(fields: &syn::Fields) -> Result<Vec<KeptField>, syn::Error> {
+    let mut kept_fields = Vec::new();
+
+    for (i, field) in fields.iter().enumerate() {
+        let mut keep = false;
+        let mut default: Option<Expr> = None;
+
+        for attr in field.attrs.iter().filter(|a| a.path().is_ident("kinded")) {
+            attr.parse_nested_meta(|meta| {
+                if meta.path.is_ident("keep") {
+                    keep = true;
+                } else if meta.path.is_ident("default") {
+                    if default.is_some() {
+                        return Err(meta.error("Duplicated attribute: default"));
+                    }
+                    default = Some(meta.value()?.parse()?);
+                } else {
+                    let name = meta.path.to_token_stream();
+                    return Err(meta.error(format!("Unknown attribute: {name}")));
+                }
+                Ok(())
+            })?;
+        }
+
+        if keep {
+            kept_fields.push(KeptField {
+                member: field.ident.clone().map_or(i.into(), Into::into),
+                ty: field.ty.clone(),
+                default,
+            });
+        } else if let Some(default) = default {
+            let msg = "`default` requires `keep`: #[kinded(keep, default = ...)]";
+            return Err(syn::Error::new(default.span(), msg));
+        }
     }
+
+    let has_default = kept_fields.iter().any(|field| field.default.is_some());
+    let missing = kept_fields.iter().find(|field| field.default.is_none());
+    if let Some(field) = missing.filter(|_| has_default) {
+        let msg = "Either all kept fields of a variant must have `default` or none";
+        return Err(syn::Error::new(field.ty.span(), msg));
+    }
+
+    Ok(kept_fields)
 }
 
 /// Parsed variant-level #[kinded(...)] attributes
@@ -347,5 +400,50 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err().to_string();
         assert!(err.contains("Duplicated attribute"));
+    }
+
+    fn parse_error(tokens: proc_macro2::TokenStream) -> String {
+        let input = syn::parse2(tokens).unwrap();
+        parse_derive_input(input).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn parse_keep_without_default_next_to_one_with() {
+        let err = parse_error(quote! {
+            enum Shape {
+                Polygon(#[kinded(keep, default = 3)] u32, #[kinded(keep)] bool),
+            }
+        });
+        assert!(err.contains("default"));
+    }
+
+    #[test]
+    fn parse_default_without_keep() {
+        let err = parse_error(quote! {
+            enum Shape {
+                Polygon(#[kinded(default = 3)] u32),
+            }
+        });
+        assert!(err.contains("keep"));
+    }
+
+    #[test]
+    fn parse_field_unknown_attribute() {
+        let err = parse_error(quote! {
+            enum Shape {
+                Polygon(#[kinded(kep)] u32),
+            }
+        });
+        assert!(err.contains("Unknown attribute: kep"));
+    }
+
+    #[test]
+    fn parse_field_duplicated_default() {
+        let err = parse_error(quote! {
+            enum Shape {
+                Polygon(#[kinded(keep, default = 3, default = 4)] u32),
+            }
+        });
+        assert!(err.contains("Duplicated attribute: default"));
     }
 }
